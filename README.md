@@ -61,8 +61,9 @@ You need:
   them next to CxO's reference deployment, or an address of your machine that CxO can reach.
 
 This repository does not bring up CxO itself. CxO's container images are private, so you need an environment from
-Codaxy: your organization's own development or test environment, or the reference Docker Compose deployment with access
-to the images. For access, or a hands-on demo, [contact Codaxy](https://cxo.codaxy.com/contact).
+Codaxy: your organization's own development or test environment, or the reference Docker Compose deployment,
+[cx-orchestrator-composer](https://github.com/codaxy/cx-orchestrator-composer), with access to the images. For access, or a
+hands-on demo, [contact Codaxy](https://cxo.codaxy.com/contact).
 
 Use a development or test environment, not production. The examples add their own data there — the Acme customer and
 sites, their service and resource specifications with catalog entries and workflow maps, and the orders, services and
