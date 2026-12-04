@@ -25,6 +25,9 @@ public class Inventory(IServiceInventoryManagement4ApiClient services, IResource
     public async Task<Service[]> ByOrder(string orderId, CancellationToken ct) =>
         (await services.ListServicesAsync(new() { RelatedServiceOrderItemServiceOrderId = [orderId] }, ct)).Items;
 
+    public async Task<Resource[]> ByName(string name, CancellationToken ct) =>
+        (await resources.ListResourcesAsync(new() { Name = name }, ct)).Items;
+
     public async Task Print(string serviceId, CancellationToken ct)
     {
         var service = await Service(serviceId, ct);

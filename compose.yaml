@@ -17,6 +17,7 @@ x-cxo: &cxo
     Cxo__ClientId: ${Cxo__ClientId:-acme-integrator}
     Cxo__ClientSecret: ${Cxo__ClientSecret:-}
     Conductor__BaseUrl: ${CXO_WORKFLOW_ENGINE_URL:-http://cxo-conductor:8080}
+    ServiceOrderingEngine__HttpUrl: ${CXO_SERVICE_ORDERING_ENGINE_URL:-http://cxo-service-ordering-engine:8080}
 
 services:
   acme-workers:

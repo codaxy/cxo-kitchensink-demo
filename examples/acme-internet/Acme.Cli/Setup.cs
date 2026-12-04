@@ -249,13 +249,15 @@ public class Setup(
     // A map names seven workflows per specification and action; unused slots get CxO's generic no-op workflows.
     private async Task MapTheWorkflows(State state, CancellationToken ct)
     {
+        // An Add's fulfillment rollback and its cancellation both remove what the fulfillment recorded.
         await Map(state.InternetSpec!, ServiceAction.Add, preparation: Workflows.InternetPrepare, check: Workflows.InternetCheck,
-            fulfillment: Workflows.InternetFulfill, fulfillmentRollback: Workflows.Release, ct: ct);
+            fulfillment: Workflows.InternetFulfill, fulfillmentRollback: Workflows.Release, cancellation: Workflows.Cancel, ct: ct);
         // A failed change must not tear down a working service, so a Modify keeps the generic fulfillment rollback.
         await Map(state.InternetSpec!, ServiceAction.Modify, preparation: Workflows.InternetPrepare, check: Workflows.InternetCheck,
             fulfillment: Workflows.InternetFulfill, ct: ct);
         await Map(state.InternetSpec!, ServiceAction.Delete, fulfillment: Workflows.Release, ct: ct);
-        await Map(state.DeviceSpec!, ServiceAction.Add, fulfillment: Workflows.CpeFulfill, fulfillmentRollback: Workflows.Release, ct: ct);
+        await Map(state.DeviceSpec!, ServiceAction.Add, fulfillment: Workflows.CpeFulfill, fulfillmentRollback: Workflows.Release,
+            cancellation: Workflows.Cancel, ct: ct);
         await Map(state.DeviceSpec!, ServiceAction.Modify, ct: ct);
         await Map(state.DeviceSpec!, ServiceAction.Delete, fulfillment: Workflows.Release, ct: ct);
 
@@ -275,7 +277,7 @@ public class Setup(
     private async Task Map(string specId, ServiceAction action,
         string preparation = Workflows.GenericPrepare, string check = Workflows.GenericCheck,
         string fulfillment = Workflows.GenericFulfill, string fulfillmentRollback = Workflows.GenericFulfillRollback,
-        CancellationToken ct = default)
+        string cancellation = Workflows.GenericCancel, CancellationToken ct = default)
     {
         static ServiceWorkflow W(string name) => new() { Name = name, Version = 1 };
         var stages = new StageMap
@@ -286,7 +288,7 @@ public class Setup(
             PreparationRollbackWorkflow = W(Workflows.GenericPrepareRollback),
             FeasibilityCheckRollbackWorkflow = W(Workflows.GenericCheckRollback),
             FulfillmentRollbackWorkflow = W(fulfillmentRollback),
-            CancellationWorkflow = W(Workflows.GenericCancel),
+            CancellationWorkflow = W(cancellation),
         };
 
         // Find this action's map among the specification's maps.
