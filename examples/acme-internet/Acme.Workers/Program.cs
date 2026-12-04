@@ -31,6 +31,8 @@ builder.Services
 // The workers call CxO's TMF APIs through the gateway, with the typed clients from TmfApiClients.
 builder.AddCxoClients();
 builder.Services.AddSingleton<ResourceSpecifications>();
+builder.Services.AddTransient<ServiceResources>();
+builder.Services.AddTransient<OrderExecution>();
 
 // Workers: one task definition each, polled by this process.
 builder.Services.RegisterWorkerTask<PlanAccess.Handler>();
@@ -38,7 +40,10 @@ builder.Services.RegisterWorkerTask<CheckAccess.Handler>();
 builder.Services.RegisterWorkerTask<ConfigureNetwork.Handler>();
 builder.Services.RegisterWorkerTask<RecordResources.Handler>();
 builder.Services.RegisterWorkerTask<RegisterCpe.Handler>();
+// Waiting for a slow CPE takes a minute, as long as a task's default timeout, so give it more.
+builder.Services.RegisterWorkerTask<ReachCpe.Handler>(task => { task.TimeoutSeconds = 120; task.ResponseTimeoutSeconds = 120; });
 builder.Services.RegisterWorkerTask<ReleaseResources.Handler>();
+builder.Services.RegisterWorkerTask<UndoCancelledItem.Handler>();
 builder.Services.RegisterWorkerTask<SetAdminState.Handler>();
 
 // Workflows: published to the workflow engine when the process starts.
@@ -48,6 +53,7 @@ builder.Services.RegisterWorkflow<InternetCheck>(owner);
 builder.Services.RegisterWorkflow<InternetFulfill>(owner);
 builder.Services.RegisterWorkflow<CpeFulfill>(owner);
 builder.Services.RegisterWorkflow<Release>(owner);
+builder.Services.RegisterWorkflow<CancelItem>(owner);
 builder.Services.RegisterWorkflow<Activate>(owner);
 
 // Say so at once if the workflow engine cannot be reached, rather than retrying for minutes.

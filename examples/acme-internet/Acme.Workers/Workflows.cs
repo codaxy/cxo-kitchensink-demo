@@ -7,6 +7,7 @@ namespace Acme.Workers;
 
 // The service ordering engine starts each stage workflow with order_id, item_id and service_id;
 // preparation also receives the order item, and the later stages receive preparation's output.
+// A rollback receives the input of the stage it undoes, plus stage_workflow_id: that stage's run.
 
 public class StageInput<TOutput> : WorkflowInput<TOutput> where TOutput : WorkflowOutput
 {
@@ -15,6 +16,7 @@ public class StageInput<TOutput> : WorkflowInput<TOutput> where TOutput : Workfl
     public string ServiceId { get; set; } = "";
     public OrderItem? Item { get; set; }
     public AccessPlan? PrepareOutput { get; set; }
+    public string? StageWorkflowId { get; set; }
 }
 
 public class NoOutput : WorkflowOutput { }
@@ -77,15 +79,19 @@ public class InternetFulfill(WorkflowDefinitionBuilder<InternetFulfill, StageInp
     }
 }
 
-/// <summary>Fulfillment for the CPE.</summary>
+/// <summary>Fulfillment for the CPE: record it, then wait until it answers.</summary>
 [OriginalName("acme_cpe_fulfill")]
 public class CpeFulfill(WorkflowDefinitionBuilder<CpeFulfill, StageInput<NoOutput>, NoOutput> builder)
     : Workflow<CpeFulfill, StageInput<NoOutput>, NoOutput>(builder)
 {
     public RegisterCpe.Handler Register { get; set; } = null!;
+    public ReachCpe.Handler Reach { get; set; } = null!;
 
-    public override void BuildDefinition() =>
+    public override void BuildDefinition()
+    {
         _builder.AddTask(wf => wf.Register, wf => new RegisterCpe { ServiceId = wf.WorkflowInput.ServiceId });
+        _builder.AddTask(wf => wf.Reach, wf => new ReachCpe { ServiceId = wf.WorkflowInput.ServiceId });
+    }
 }
 
 /// <summary>Removes a service's resources: the fulfillment rollback for Add, and the fulfillment for Delete.</summary>
@@ -96,7 +102,40 @@ public class Release(WorkflowDefinitionBuilder<Release, StageInput<NoOutput>, No
     public ReleaseResources.Handler ReleaseAll { get; set; } = null!;
 
     public override void BuildDefinition() =>
-        _builder.AddTask(wf => wf.ReleaseAll, wf => new ReleaseResources { ServiceId = wf.WorkflowInput.ServiceId });
+        _builder.AddTask(wf => wf.ReleaseAll, wf => new ReleaseResources
+        {
+            ServiceId = wf.WorkflowInput.ServiceId,
+            StageWorkflowId = wf.WorkflowInput.StageWorkflowId,
+        });
+}
+
+/// <summary>
+/// Cancellation workflow: started with order_id, item_id, item_action, specification_id and cancel_order_id,
+/// only for an item that started a phase. It gets no service_id; the order execution names the item's service.
+/// </summary>
+public class CancellationInput : WorkflowInput<NoOutput>
+{
+    public string OrderId { get; set; } = "";
+    public string ItemId { get; set; } = "";
+    public string ItemAction { get; set; } = "";
+    public string? SpecificationId { get; set; }
+    public string? CancelOrderId { get; set; }
+}
+
+/// <summary>Undoes a cancelled Add: removes what its fulfillment recorded. A cancel does not run the rollbacks.</summary>
+[OriginalName("acme_cancel")]
+public class CancelItem(WorkflowDefinitionBuilder<CancelItem, CancellationInput, NoOutput> builder)
+    : Workflow<CancelItem, CancellationInput, NoOutput>(builder)
+{
+    public UndoCancelledItem.Handler Undo { get; set; } = null!;
+
+    public override void BuildDefinition() =>
+        _builder.AddTask(wf => wf.Undo, wf => new UndoCancelledItem
+        {
+            OrderId = wf.WorkflowInput.OrderId,
+            ItemId = wf.WorkflowInput.ItemId,
+            ItemAction = wf.WorkflowInput.ItemAction,
+        });
 }
 
 /// <summary>Activation workflow for TMF640: started with service_id, monitor_id and the requested state.</summary>

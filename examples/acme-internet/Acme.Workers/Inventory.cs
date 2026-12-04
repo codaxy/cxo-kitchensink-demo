@@ -1,6 +1,10 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text.Json.Nodes;
+using ApiClientCommons.Exceptions;
 using TmfApiClients.ResourceCatalogManagement.v4;
+using TmfApiClients.ResourceInventoryManagement.v4;
+using TmfApiClients.ServiceInventoryManagement.v4;
 using Inv = TmfApiClients.ResourceInventoryManagement.v4;
 
 namespace Acme.Workers;
@@ -20,6 +24,51 @@ public class ResourceSpecifications(IResourceCatalogManagement4ApiClient catalog
             _ids[name] = id;
         }
         return new Inv.ResourceSpecificationRef { Id = id, Name = name };
+    }
+}
+
+/// <summary>
+/// Removes the resources linked to a service. Used by the fulfillment rollback, by a Delete's fulfillment and by the
+/// cancellation workflow. Safe to run twice and on a half-built service: it removes what it finds linked, and a
+/// resource that is already gone is skipped.
+/// </summary>
+public class ServiceResources(IServiceInventoryManagement4ApiClient services, IResourceInventoryManagement4ApiClient resources)
+{
+    /// <param name="deactivate">
+    /// Set an active service back to inactive, for work that is undone. Not for a Delete: after its fulfillment the
+    /// engine sets the service terminated.
+    /// </param>
+    public async Task<int> Release(string serviceId, bool deactivate, CancellationToken cancellationToken)
+    {
+        var service = await services.GetServiceAsync(serviceId, cancellationToken);
+        var removed = 0;
+        foreach (var root in service.SupportingResource ?? [])
+        {
+            var parts = await resources.ListResourcesAsync(new() { RelatedResourceId = root.Id }, cancellationToken);
+            foreach (var part in parts.Items)
+                removed += await Delete(part.Id!, cancellationToken);
+            removed += await Delete(root.Id, cancellationToken);
+        }
+
+        await services.MergePatchServiceAsync(serviceId, new Service_Update
+        {
+            SupportingResource = [],
+            State = deactivate && service.State == ServiceStateType.Active ? ServiceStateType.Inactive : null,
+        }, cancellationToken);
+        return removed;
+    }
+
+    private async Task<int> Delete(string resourceId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await resources.DeleteResourceAsync(resourceId, cancellationToken);
+            return 1;
+        }
+        catch (ErrorResponseException e) when (e.StatusCode == HttpStatusCode.NotFound)
+        {
+            return 0;
+        }
     }
 }
 

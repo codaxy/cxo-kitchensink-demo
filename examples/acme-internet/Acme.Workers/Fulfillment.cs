@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using ConductorSharp.Engine;
 using ConductorSharp.Engine.Builders.Metadata;
 using MediatR;
+using ConductorSharp.Engine.Exceptions;
 using Microsoft.Extensions.Logging;
 using TmfApiClients.ResourceInventoryManagement.v4;
 using TmfApiClients.ServiceInventoryManagement.v4;
@@ -157,34 +158,69 @@ public class RegisterCpe : IRequest<RegisterCpe.Result>
     }
 }
 
-/// <summary>Removes the resources linked to a service. Safe to run twice and on a half-built service.</summary>
+/// <summary>
+/// Waits until the installed CPE answers on its management address. The example simulates the network: the CPE
+/// FTX-UNREACHABLE never answers, FTX-SLOW answers after a minute, and every other CPE answers at once.
+/// </summary>
+public class ReachCpe : IRequest<ReachCpe.Result>
+{
+    public string ServiceId { get; set; } = "";
+
+    public class Result { public string SerialNumber { get; set; } = ""; }
+
+    [OriginalName("acme_reach_cpe")]
+    public class Handler(IServiceInventoryManagement4ApiClient services, ILogger<Handler> log) : TaskRequestHandler<ReachCpe, Result>
+    {
+        public override async Task<Result> Handle(ReachCpe request, CancellationToken cancellationToken)
+        {
+            var service = await services.GetServiceAsync(request.ServiceId, cancellationToken);
+            var serial = service.ServiceCharacteristic!.First(c => c.Name == Characteristics.SerialNumber).Value!.GetValue<string>();
+            switch (serial)
+            {
+                case SimulatedCpes.Unreachable:
+                    throw new StructuredErrorException(
+                        CpeUnreachableError,
+                        $"The CPE {serial} does not answer. Check that it is installed and powered on, then retry the order.");
+                case SimulatedCpes.Slow:
+                    log.LogInformation("Waiting {Seconds} s for CPE {Serial} to answer", SimulatedCpes.SlowAnswerSeconds, serial);
+                    await Task.Delay(TimeSpan.FromSeconds(SimulatedCpes.SlowAnswerSeconds), cancellationToken);
+                    break;
+            }
+            return new Result { SerialNumber = serial };
+        }
+    }
+}
+
+/// <summary>
+/// Removes the resources linked to a service: the fulfillment rollback for Add, and the fulfillment for Delete.
+/// Safe to run twice and on a half-built service.
+/// </summary>
 public class ReleaseResources : IRequest<ReleaseResources.Result>
 {
     public string ServiceId { get; set; } = "";
 
-    public class Result { public int Removed { get; set; } }
+    /// <summary>As a rollback: the run of the stage it undoes, which the engine passes as stage_workflow_id.</summary>
+    public string? StageWorkflowId { get; set; }
+
+    public class Result
+    {
+        public int Removed { get; set; }
+        public string? Undid { get; set; }
+    }
 
     [OriginalName("acme_release_resources")]
-    public class Handler(IServiceInventoryManagement4ApiClient services, IResourceInventoryManagement4ApiClient resources)
-        : TaskRequestHandler<ReleaseResources, Result>
+    public class Handler(ServiceResources resources, ILogger<Handler> log) : TaskRequestHandler<ReleaseResources, Result>
     {
         public override async Task<Result> Handle(ReleaseResources request, CancellationToken cancellationToken)
         {
-            var service = await services.GetServiceAsync(request.ServiceId, cancellationToken);
-            var removed = 0;
-            foreach (var root in service.SupportingResource ?? [])
-            {
-                var parts = await resources.ListResourcesAsync(new() { RelatedResourceId = root.Id }, cancellationToken);
-                foreach (var part in parts.Items)
-                {
-                    await resources.DeleteResourceAsync(part.Id!, cancellationToken);
-                    removed++;
-                }
-                await resources.DeleteResourceAsync(root.Id, cancellationToken);
-                removed++;
-            }
-            await services.MergePatchServiceAsync(request.ServiceId, new Service_Update { SupportingResource = [] }, cancellationToken);
-            return new Result { Removed = removed };
+            // A rollback carries stage_workflow_id and undoes an Add, so the service goes back to inactive.
+            // A Delete's fulfillment carries none, and the engine sets the service terminated after it.
+            var rollback = !string.IsNullOrEmpty(request.StageWorkflowId);
+            var removed = await resources.Release(request.ServiceId, deactivate: rollback, cancellationToken);
+            if (rollback)
+                log.LogInformation("Service {ServiceId}: rolled back stage run {StageWorkflowId}, {Removed} resource(s) removed",
+                    request.ServiceId, request.StageWorkflowId, removed);
+            return new Result { Removed = removed, Undid = request.StageWorkflowId };
         }
     }
 }

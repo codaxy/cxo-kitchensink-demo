@@ -15,7 +15,7 @@ run against your own CxO environment, and a second, larger one that builds on it
 
 | Example | What it shows |
 |---|---|
-| **Acme Internet** (`examples/acme-internet`) | The User Guide, step by step: customer and site, catalog, the worker application, the order, following it by polling or by notifications, inventory, change, activation, removal. |
+| **Acme Internet** (`examples/acme-internet`) | The User Guide, step by step: customer and site, catalog, the worker application, the order, following it by polling or by notifications, a rollback and a cancellation, inventory, change, activation, removal. |
 | **Acme VPN** (`examples/acme-vpn`) | One order for a VPN and three sites. Each item hands its network work to a **resource order**, linked so the order execution shows it, and waits for it without holding a worker. One site fails, the order ends **partial** with the reason from the resource order, and a **retry** resumes only that site. Then the whole VPN is removed. |
 
 Read the guide for the why; use this repository to run it, try changes, and copy from. Everything here calls CxO
@@ -90,7 +90,7 @@ on the same machine. For any other environment, override them with environment v
 | Service ordering engine (CLI) | `ServiceOrderingEngine__BaseUrl` | `http://localhost:50211` |
 | Service activation (CLI) | `ServiceActivationEngine__BaseUrl` | `http://localhost:50640` |
 | Resource ordering engine (VPN CLI) | `ResourceOrderingEngine__BaseUrl` | `http://localhost:50223` |
-| Order execution (VPN CLI) | `ServiceOrderingEngine__HttpUrl` | `http://localhost:40211` |
+| Order execution (Acme workers and CLI, VPN CLI) | `ServiceOrderingEngine__HttpUrl` | `http://localhost:40211` |
 | Keycloak administration (`keycloak-client` only) | `Keycloak__Url`, `Keycloak__Realm`, `Keycloak__AdminUser`, `Keycloak__AdminPassword` | `http://localhost:8080`, `Codaxy`, `admin`, none |
 
 **Keycloak is used at two addresses.** `Cxo__TokenUrl` is where the applications get their tokens. It must be the
@@ -111,8 +111,8 @@ docker compose --profile vpn up --build                      # Acme VPN: worker 
 ```
 
 They read `Cxo__ClientSecret` from your environment. For another environment, set `CXO_NETWORK` (the Docker network
-CxO's services run in), `CXO_GATEWAY_URL`, `CXO_TOKEN_URL` and `CXO_WORKFLOW_ENGINE_URL` (their addresses inside
-that network), or run the applications with `dotnet run` on a machine CxO can reach, as shown below. The
+CxO's services run in), `CXO_GATEWAY_URL`, `CXO_TOKEN_URL`, `CXO_WORKFLOW_ENGINE_URL` and
+`CXO_SERVICE_ORDERING_ENGINE_URL` (their addresses inside that network), or run the applications with `dotnet run` on a machine CxO can reach, as shown below. The
 command-line tools always run on your machine.
 
 ## Run the Acme Internet example
@@ -142,7 +142,7 @@ out to CxO, so it can run directly:
 
 ```bash
 dotnet run --project examples/acme-internet/Acme.Workers
-# … Finished deploying conductor definitions (7 tasks, 6 workflows)
+# … Finished deploying conductor definitions (9 tasks, 7 workflows)
 ```
 
 Or start it with Docker Compose: `docker compose --profile internet up --build` starts it together with the order
@@ -156,6 +156,8 @@ alias acme="dotnet run --project examples/acme-internet/Acme.Cli --"
 
 acme setup            # Steps 1-3: customer and site, catalog, workflow maps (safe to run again)
 acme order            # Steps 4-5: place the guide's order and follow it to the end
+acme rollback         # Step 5:    a CPE that never answers; the rollback removes what the fulfillment recorded
+acme cancel           # Step 5:    cancel an order while it runs; the cancellation workflow undoes the started item
 acme show             # Step 6:    the services and resources the order created
 acme modify 100       # Step 7:    change the Internet speed
 acme deactivate       # Step 7:    switch the service off without an order
@@ -214,6 +216,31 @@ Step 5: a delivery failure
 …
 All checks passed.
 ```
+
+**Rollback and cancellation** (Step 5). The example simulates the network, and two CPE serial numbers in it behave
+differently: `FTX-UNREACHABLE` never answers, and `FTX-SLOW` takes a minute to answer. Both commands place the guide's
+order with one of them:
+
+- `acme rollback`: the CPE's fulfillment records the CPE, then fails with `ACME_CPE_UNREACHABLE`. The engine runs the
+  rollbacks of the stages that ran, last first; the fulfillment rollback, `acme_release`, removes the CPE again and
+  sets its service back to `inactive`. The Internet item, which depends on the CPE, fails without starting.
+- `acme cancel`: once the CPE's fulfillment has recorded the CPE and is waiting for it to answer, the command cancels
+  the order with TMF641 `cancelServiceOrder` and follows the cancel request. A cancel does not run the rollbacks: the
+  engine runs the item's Cancellation workflow, `acme_cancel`, which reads the order execution to see which phases
+  ran and removes what the fulfillment recorded. The Internet item had not started, so nothing of it is undone.
+
+How it is built:
+
+- **A rollback receives the input of the stage it undoes**, plus `stage_workflow_id`, that stage's run in the
+  workflow engine (`StageInput`, `ReleaseResources`). Removing resources is safe to run twice and on a half-built
+  service: it removes what is linked to the service and skips what is already gone (`ServiceResources`).
+- **A Cancellation workflow receives** `order_id`, `item_id`, `item_action`, `specification_id` and
+  `cancel_order_id`, and no `service_id`. It reads the item's service and its phases from the order execution
+  drilldown, which the service ordering engine serves on its own HTTP API (`Cancellation.cs`), so the worker
+  application needs `ServiceOrderingEngine__HttpUrl`. If the Cancellation workflow fails, the cancel request ends
+  `terminatedWithError` and the order goes back to the state it had.
+- **Waiting for a slow CPE** takes a minute, so that task is registered with a longer timeout than the default
+  (`Program.cs`).
 
 ## Run the Acme VPN example
 
@@ -297,6 +324,7 @@ How it is built:
 | 3. Map the workflows | `Acme.Cli/Setup.cs`, `MapTheWorkflows` |
 | 4. Place the order | `Acme.Cli/Orders.cs`, `GuideOrder` |
 | 5. Follow the order | `Acme.Cli/Orders.cs`, `Follow` (polling); `Acme.Listener` (notifications) |
+| 5. Rollbacks and cancellation | `Acme.Workers`: `Fulfillment.cs` (`ReachCpe`, `ReleaseResources`), `Cancellation.cs`; `Acme.Cli/Undo.cs` |
 | 6. Find the result in inventory | `Acme.Cli/Inventory.cs` |
 | 7. Change the service | `Acme.Cli/Orders.cs` (`Modify`, `Delete`), `Acme.Cli/Activation.cs` |
 

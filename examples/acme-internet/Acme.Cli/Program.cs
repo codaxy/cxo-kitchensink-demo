@@ -11,6 +11,8 @@ const string Usage = """
       acme keycloak-client  Before you start: create the Keycloak client and print its secret (needs Keycloak admin)
       acme setup            Steps 1-3: customer and site, catalog, workflow maps (safe to re-run)
       acme order            Steps 4-5: place the guide's order and follow it to the end
+      acme rollback         Step 5:    a CPE that never answers: its fulfillment fails and the rollback removes the CPE
+      acme cancel           Step 5:    cancel an order while the CPE's fulfillment waits for a slow CPE
       acme show             Step 6:    the services and resources the order created
       acme modify <mbps>    Step 7:    change the Internet speed (100, 1000 or 10000)
       acme deactivate       Step 7:    switch the Internet service off without an order (TMF640)
@@ -27,7 +29,7 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings {
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 builder.AddCxoClients();
 builder.Services.AddTransient<KeycloakClient>().AddTransient<Setup>().AddTransient<Orders>().AddTransient<Inventory>()
-    .AddTransient<Activation>().AddTransient<Walkthrough>();
+    .AddTransient<Activation>().AddTransient<Execution>().AddTransient<Undo>().AddTransient<Walkthrough>();
 using var host = builder.Build();
 var sp = host.Services;
 var ct = CancellationToken.None;
@@ -55,6 +57,22 @@ try
             state.CpeService = order.ServiceOrderItem?[0].Service?.Id;
             state.InternetService = order.ServiceOrderItem?[1].Service?.Id;
             state.Save();
+            break;
+        }
+
+        case "rollback":
+        {
+            var order = await sp.GetRequiredService<Undo>().Rollback(state, ct);
+            Execution.Print(await sp.GetRequiredService<Execution>().Drilldown(order.Id!, ct));
+            await sp.GetRequiredService<Inventory>().Print(order.ServiceOrderItem![0].Service!.Id!, ct);
+            break;
+        }
+
+        case "cancel":
+        {
+            var (order, _) = await sp.GetRequiredService<Undo>().Cancel(state, ct);
+            Execution.Print(await sp.GetRequiredService<Execution>().Drilldown(order.Id!, ct));
+            await sp.GetRequiredService<Inventory>().Print(order.ServiceOrderItem![0].Service!.Id!, ct);
             break;
         }
 

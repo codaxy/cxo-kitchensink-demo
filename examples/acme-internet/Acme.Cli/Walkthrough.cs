@@ -10,10 +10,11 @@ namespace Acme.Cli;
 
 /// <summary>
 /// Runs the whole guide against a CxO environment and checks every outcome it describes:
-/// the order, the inventory, the failures, the change, activation and removal. Exit code 1 if anything differs.
+/// the order, the inventory, the failures, the rollback and the cancellation, the change, activation and removal. Exit code 1 if anything differs.
 /// The worker application must be running.
 /// </summary>
-public class Walkthrough(Setup setup, Orders orders, Inventory inventory, Activation activation, IServiceOrderingManagement4ApiClient ordering)
+public class Walkthrough(Setup setup, Orders orders, Inventory inventory, Activation activation, Undo undo, Execution execution,
+    IServiceOrderingManagement4ApiClient ordering)
 {
     private readonly List<string> _failures = [];
 
@@ -66,6 +67,33 @@ public class Walkthrough(Setup setup, Orders orders, Inventory inventory, Activa
             && error.Reason == "The access port carries at most 1000 Mbps; 10000 Mbps was ordered.", "10 Gbps fails the feasibility check");
         var leftOver = await inventory.Service(tooFast.ServiceOrderItem[0].Service!.Id!, ct);
         Check(leftOver.State == ServiceStateType.Inactive && (leftOver.SupportingResource ?? []).Count == 0, "its service stays inactive, with no resources");
+
+        Title("Step 5: a fulfillment that fails after it did work, and the rollback that undoes it");
+        var unanswered = await undo.Rollback(state, ct);
+        var cpeItem = unanswered.ServiceOrderItem![0];
+        error = cpeItem.ErrorMessage?.FirstOrDefault();
+        Check(unanswered.State == ServiceOrderStateType.Failed && error?.Code == CpeUnreachableError,
+            $"the CPE that never answers fails its fulfillment with {CpeUnreachableError} ({unanswered.State})");
+        Check(unanswered.ServiceOrderItem[1].State == ServiceOrderItemStateType.Failed, "the Internet item, which depends on it, fails too");
+        var fulfillment = Execution.Phase(await execution.Drilldown(unanswered.Id!, ct), "1", "Fulfillment");
+        Check((string?)fulfillment?["state"] == "failed" && Execution.CompletedTasks(fulfillment).Contains("register"),
+            "the fulfillment had recorded the CPE before it failed");
+        var rolledBack = await inventory.Service(cpeItem.Service!.Id!, ct);
+        Check(rolledBack.State == ServiceStateType.Inactive && (rolledBack.SupportingResource ?? []).Count == 0,
+            $"the rollback removed the CPE and set its service back to inactive ({rolledBack.State})");
+        Check((await inventory.ByName($"CPE {SimulatedCpes.Unreachable}", ct)).Length == 0, "no CPE resource is left in the resource inventory");
+
+        Title("Step 5: cancel an order while it runs");
+        var (cancelled, cancel) = await undo.Cancel(state, ct);
+        Check(cancel.State == TaskStateType.Done && cancelled.State == ServiceOrderStateType.Cancelled,
+            $"cancel request done, order cancelled ({cancel.State}, {cancelled.State})");
+        Check(cancelled.ServiceOrderItem!.All(i => i.State == ServiceOrderItemStateType.Cancelled), "both items cancelled");
+        var drilldown = await execution.Drilldown(cancelled.Id!, ct);
+        Check((string?)Execution.Phase(drilldown, "1", "Fulfillment")?["state"] == "cancelled", "the CPE's running fulfillment is reported cancelled");
+        Check(Execution.PhasesRun(drilldown, "2").Count == 0, "the Internet item, still waiting for the CPE, started no phase");
+        var undone = await inventory.Service(cancelled.ServiceOrderItem![0].Service!.Id!, ct);
+        Check(undone.State == ServiceStateType.Inactive && (undone.SupportingResource ?? []).Count == 0,
+            $"the cancellation workflow removed the CPE and set its service back to inactive ({undone.State})");
 
         Title("Step 7: change the speed");
         var modified = await orders.Follow((await orders.Place(Orders.Modify(state, internet, 100), ct)).Id!, ct);

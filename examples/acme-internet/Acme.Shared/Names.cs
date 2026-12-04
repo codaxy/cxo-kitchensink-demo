@@ -33,6 +33,7 @@ public static class Names
         public const string InternetFulfill = "acme_internet_fulfill";
         public const string CpeFulfill = "acme_cpe_fulfill";
         public const string Release = "acme_release";
+        public const string Cancel = "acme_cancel";
         public const string Activate = "acme_activate";
 
         // CxO's generic no-op workflows, for the slots the example does not need.
@@ -47,4 +48,19 @@ public static class Names
 
     /// <summary>The fault code the feasibility check reports for a speed the access port cannot carry.</summary>
     public const string PortCapacityError = "ACME_PORT_CAPACITY";
+
+    /// <summary>The fault code the CPE's fulfillment reports when the installed CPE does not answer.</summary>
+    public const string CpeUnreachableError = "ACME_CPE_UNREACHABLE";
+
+    /// <summary>
+    /// The example simulates the network, and in it two CPE serial numbers behave differently from every other:
+    /// one never answers, so its fulfillment fails after it recorded the CPE, and one takes a minute to answer,
+    /// long enough to cancel the order while its fulfillment runs.
+    /// </summary>
+    public static class SimulatedCpes
+    {
+        public const string Unreachable = "FTX-UNREACHABLE";
+        public const string Slow = "FTX-SLOW";
+        public const int SlowAnswerSeconds = 60;
+    }
 }
