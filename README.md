@@ -23,7 +23,7 @@ through the published CxO API clients on nuget.org, so the code is also a refere
 
 ## CxO versions
 
-The code on `main` works with **CxO 26w43**. Each git tag is named after the CxO release it works with (`26w43`,
+The code on `main` works with **CxO 26w50**. Each git tag is named after the CxO release it works with (`26w43`,
 …); check out the tag that matches your environment's release.
 
 ## What is in the repository
@@ -74,7 +74,7 @@ Get the code for your CxO release (see [CxO versions](#cxo-versions)); every com
 repository's root:
 
 ```bash
-git clone --branch 26w43 https://github.com/codaxy/cxo-kitchensink-demo.git
+git clone --branch 26w50 https://github.com/codaxy/cxo-kitchensink-demo.git
 cd cxo-kitchensink-demo
 ```
 
@@ -112,8 +112,8 @@ docker compose --profile vpn up --build                      # Acme VPN: worker 
 
 They read `Cxo__ClientSecret` from your environment. For another environment, set `CXO_NETWORK` (the Docker network
 CxO's services run in), `CXO_GATEWAY_URL`, `CXO_TOKEN_URL`, `CXO_WORKFLOW_ENGINE_URL` and
-`CXO_SERVICE_ORDERING_ENGINE_URL` (their addresses inside that network), or run the applications with `dotnet run` on a machine CxO can reach, as shown below. The
-command-line tools always run on your machine.
+`CXO_SERVICE_ORDERING_ENGINE_URL` (their addresses inside that network), or run the applications with `dotnet run`
+on a machine CxO can reach, as shown below. The command-line tools always run on your machine.
 
 ## Run the Acme Internet example
 
@@ -217,30 +217,11 @@ Step 5: a delivery failure
 All checks passed.
 ```
 
-**Rollback and cancellation** (Step 5). The example simulates the network, and two CPE serial numbers in it behave
-differently: `FTX-UNREACHABLE` never answers, and `FTX-SLOW` takes a minute to answer. Both commands place the guide's
-order with one of them:
-
-- `acme rollback`: the CPE's fulfillment records the CPE, then fails with `ACME_CPE_UNREACHABLE`. The engine runs the
-  rollbacks of the stages that ran, last first; the fulfillment rollback, `acme_release`, removes the CPE again and
-  sets its service back to `inactive`. The Internet item, which depends on the CPE, fails without starting.
-- `acme cancel`: once the CPE's fulfillment has recorded the CPE and is waiting for it to answer, the command cancels
-  the order with TMF641 `cancelServiceOrder` and follows the cancel request. A cancel does not run the rollbacks: the
-  engine runs the item's Cancellation workflow, `acme_cancel`, which reads the order execution to see which phases
-  ran and removes what the fulfillment recorded. The Internet item had not started, so nothing of it is undone.
-
-How it is built:
-
-- **A rollback receives the input of the stage it undoes**, plus `stage_workflow_id`, that stage's run in the
-  workflow engine (`StageInput`, `ReleaseResources`). Removing resources is safe to run twice and on a half-built
-  service: it removes what is linked to the service and skips what is already gone (`ServiceResources`).
-- **A Cancellation workflow receives** `order_id`, `item_id`, `item_action`, `specification_id` and
-  `cancel_order_id`, and no `service_id`. It reads the item's service and its phases from the order execution
-  drilldown, which the service ordering engine serves on its own HTTP API (`Cancellation.cs`), so the worker
-  application needs `ServiceOrderingEngine__HttpUrl`. If the Cancellation workflow fails, the cancel request ends
-  `terminatedWithError` and the order goes back to the state it had.
-- **Waiting for a slow CPE** takes a minute, so that task is registered with a longer timeout than the default
-  (`Program.cs`).
+**Rollback and cancellation** (Step 5). The example's simulated network has two CPEs that behave differently:
+`FTX-UNREACHABLE` never answers, and `FTX-SLOW` answers after a minute. `acme rollback` orders the first: the CPE's
+fulfillment fails after it recorded the CPE, and its rollback, `acme_release`, removes the CPE again. `acme cancel`
+orders the second and cancels the order while the fulfillment waits: the Cancellation workflow, `acme_cancel`, reads
+the order execution to see which phases ran and removes what the fulfillment recorded. The guide explains both.
 
 ## Run the Acme VPN example
 
